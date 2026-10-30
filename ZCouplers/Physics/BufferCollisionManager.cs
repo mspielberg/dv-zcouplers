@@ -31,12 +31,44 @@ public static class BufferCollisionManager
 		}
 		if (interiorTransform != null)
 		{
+			// An explicit [buffers] marker overrides the name heuristics
+			if (ToggleBufferMarkers(interiorTransform, liveryId, visible))
+				return;
 			ProcessInteriorObject(interiorTransform.gameObject, car.carLivery.id, visible);
 		}
 		else
 		{
 			Main.DebugLog(() => $"No car.interior found for car {car.ID} ({liveryId})");
 		}
+	}
+
+	/// <summary>
+	/// Toggle every "[buffers]" object under the [walkable] and [items] roots.
+	/// TrainCarColliders reparents both roots from [colliders] to the interior during setup.
+	/// SetActive keeps activeSelf, so the state survives the LOD system toggling the roots.
+	/// </summary>
+	/// <returns>True if at least one marker was found.</returns>
+	private static bool ToggleBufferMarkers(Transform interior, string liveryId, bool visible)
+	{
+		int found = 0;
+		foreach (Transform root in interior)
+		{
+			if (root.name != TrainCarColliders.WALKABLE_NAME && root.name != TrainCarColliders.ITEMS_ENVIRONMENT_NAME)
+				continue;
+
+			foreach (var t in root.GetComponentsInChildren<Transform>(true))
+			{
+				if (t.name != "[buffers]") continue;
+				t.gameObject.SetActive(visible);
+				found++;
+			}
+		}
+
+		if (found > 0)
+		{
+			Main.DebugLog(() => $"Toggled {found} [buffers] marker(s) to {visible} for {liveryId}");
+		}
+		return found > 0;
 	}
 
     /// <summary>
