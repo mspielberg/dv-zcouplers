@@ -8,7 +8,7 @@ namespace DvMod.ZCouplers.Visuals
 {
     /// <summary>
     /// Moves the vanilla coupler gadget snap point (ItemSnapPointCoupler) onto a named empty inside the
-    /// active hook prefab. The snap point stays parented to the car interior and is posed every frame,
+    /// active hook prefab. The snap point stays parented to the car interior and follows the hook,
     /// so hook swaps and profile switches that destroy the hook instance never take it or a snapped
     /// gadget with them. Without an anchor the snap point returns to its vanilla pose.
     /// </summary>
@@ -16,6 +16,13 @@ namespace DvMod.ZCouplers.Visuals
     {
         private static readonly List<GadgetAnchorFollower> instances = new List<GadgetAnchorFollower>();
 
+        private const int RefreshInterval = 16;
+        private const float StationaryRange = 15f;
+        private const float MovingRange = 60f;
+        private static int nextSlot;
+
+        private int nextRangeCheck;
+        private bool updateEveryFrame;
         private ChainCouplerInteraction chainScript = null!;
         private Transform interior = null!;
 
@@ -64,6 +71,14 @@ namespace DvMod.ZCouplers.Visuals
 
         private void Awake() => instances.Add(this);
 
+        private void OnEnable()
+        {
+            // Pose immediately and spread the first distance checks across frames.
+            updateEveryFrame = true;
+            nextRangeCheck = Time.frameCount + nextSlot;
+            nextSlot = (nextSlot + 1) % RefreshInterval;
+        }
+
         private void OnDestroy()
         {
             instances.Remove(this);
@@ -74,6 +89,22 @@ namespace DvMod.ZCouplers.Visuals
         {
             if (interior == null)
                 return;
+
+            // The snap point already moves with the car. Only the hook's motion relative
+            // to the car needs copying, so distant followers can sample it less often.
+            var frame = Time.frameCount;
+            if (frame >= nextRangeCheck)
+            {
+                nextRangeCheck = frame + RefreshInterval;
+                var player = PlayerManager.PlayerTransform;
+                var car = chainScript?.couplerAdapter?.coupler?.train;
+                var range = car != null && !car.isStationary ? MovingRange : StationaryRange;
+                updateEveryFrame = player == null || (transform.position - player.position).sqrMagnitude < range * range;
+            }
+            else if (!updateEveryFrame)
+            {
+                return;
+            }
 
             var pivot = KnuckleCouplers.enabled ? HookManager.GetPivot(chainScript) : null;
             var target = pivot != null ? ResolveAnchor(pivot) : null;
