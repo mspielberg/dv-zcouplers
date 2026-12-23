@@ -1,4 +1,3 @@
-using System.Linq;
 using DvMod.ZCouplers.Core;
 using DvMod.ZCouplers.Core.Profiles;
 using DvMod.ZCouplers.Core.Utils;
@@ -45,37 +44,34 @@ namespace DvMod.ZCouplers.Physics
             // through the drawgear into the frame, so run-ins and hard couplings don't break them.
             var rawForce = coupler != null && IsInDraft(coupler) ? joint.currentForce.magnitude : 0f;
 
-            var currentSpringRate = Main.settings.GetSpringRate();
-
             System.Array.Copy(recentStress, 0, recentStress, 1, recentStress.Length - 1);
             recentStress[0] = rawForce;
-            jointStress = recentStress.Max();
 
             var couplerStrength = Main.settings.GetCouplerStrength();
-            var stressMN = rawForce / 1e6f; // Convert to MN for readability
-            var stressRatio = couplerStrength > 0f ? rawForce / couplerStrength : 0f;
-
-            // DebugLog when stress exceeds 90% of breaking threshold
-            if (stressRatio > 0.9f)
+            var overloaded = couplerStrength > 0f;
+            jointStress = recentStress[0];
+            foreach (var stress in recentStress)
             {
-                var car = GetComponent<Coupler>()?.train;
-                var carName = car?.ID ?? "Unknown";
-
-                Main.DebugLog(() => $"[{carName}] High stress: {stressMN:F2}MN ({stressRatio:P1} of limit)");
+                // Match Enumerable.Max for floats, including a NaN at the start of the window.
+                if (stress > jointStress || float.IsNaN(jointStress))
+                    jointStress = stress;
+                overloaded &= stress > couplerStrength;
             }
 
-            if (couplerStrength > 0f && recentStress.All(s => s > couplerStrength) && Random.value < PerFrameBreakChance)
-            {
-                var otherCoupler = coupler?.coupledTo;
+            if (Main.settings.enableLogging && couplerStrength > 0f && rawForce / couplerStrength > 0.9f)
+                LogHighStress(coupler, rawForce, couplerStrength);
 
-                Main.DebugLog(() => $"Breaking coupler: normForce={rawForce:F1}, spring={currentSpringRate:E2}");
+            if (overloaded && Random.value < PerFrameBreakChance)
+            {
+                var coupled = coupler != null && coupler.IsCoupled();
+                if (Main.settings.enableLogging)
+                    LogBreak(coupler, rawForce, coupled);
 
                 // Use the proper uncoupling method which handles all cleanup automatically
-                if (coupler != null && coupler.IsCoupled())
+                if (coupled)
                 {
-                    Main.DebugLog(() => $"Force uncoupling {coupler.train?.ID} and {otherCoupler?.train?.ID} due to coupler break");
-                    BreakCoupling(coupler);
-                    RecouplingPrevention.CleanupOldRecords(coupler);
+                    BreakCoupling(coupler!);
+                    RecouplingPrevention.CleanupOldRecords(coupler!);
                 }
             }
         }
@@ -100,19 +96,39 @@ namespace DvMod.ZCouplers.Physics
             var yaw = Mathf.Min(angle, 180f - angle);
 
             var splitRatio = Mathf.Max(lateral / MaxLateralOffset, yaw / MaxYawDegrees);
-            if (splitRatio > 0.75f)
-            {
-                Main.DebugLog(() => $"[{coupler.train.ID}] Split from {other.train.ID}: lateral={lateral:F2}m, yaw={yaw:F1}° ({splitRatio:P0} of limit)");
-            }
-
             splitFrames = splitRatio > 1f ? splitFrames + 1 : 0;
-            if (splitFrames < SplitFramesToBreak || !coupler.IsCoupled())
+            var breaking = splitFrames >= SplitFramesToBreak && coupler.IsCoupled();
+            if (Main.settings.enableLogging && splitRatio > 0.75f)
+                LogSplit(coupler, other, lateral, yaw, splitRatio, breaking);
+
+            if (!breaking)
                 return false;
 
-            Main.DebugLog(() => $"Force uncoupling {coupler.train.ID} and {other.train.ID}: cars split apart (lateral={lateral:F2}m, yaw={yaw:F1}°)");
             BreakCoupling(coupler);
             RecouplingPrevention.CleanupOldRecords(coupler);
             return true;
+        }
+
+        // Keep captured variables out of the physics methods. The compiler allocates their
+        // closures on method entry even when DebugLog never evaluates the message.
+        private static void LogHighStress(Coupler? coupler, float force, float strength)
+        {
+            var carName = coupler?.train?.ID ?? "Unknown";
+            Main.DebugLog(() => $"[{carName}] High stress: {force / 1e6f:F2}MN ({force / strength:P1} of limit)");
+        }
+
+        private static void LogBreak(Coupler? coupler, float force, bool coupled)
+        {
+            Main.DebugLog(() => $"Breaking coupler: normForce={force:F1}, spring={Main.settings.GetSpringRate():E2}");
+            if (coupled)
+                Main.DebugLog(() => $"Force uncoupling {coupler!.train?.ID} and {coupler.coupledTo?.train?.ID} due to coupler break");
+        }
+
+        private static void LogSplit(Coupler coupler, Coupler other, float lateral, float yaw, float splitRatio, bool breaking)
+        {
+            Main.DebugLog(() => $"[{coupler.train.ID}] Split from {other.train.ID}: lateral={lateral:F2}m, yaw={yaw:F1}° ({splitRatio:P0} of limit)");
+            if (breaking)
+                Main.DebugLog(() => $"Force uncoupling {coupler.train.ID} and {other.train.ID}: cars split apart (lateral={lateral:F2}m, yaw={yaw:F1}°)");
         }
 
         /// <summary>
